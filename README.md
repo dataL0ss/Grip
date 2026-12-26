@@ -41,3 +41,18 @@ sudo udevadm control --reload-rules && sudo udevadm trigger
 systemctl --user daemon-reload
 systemctl --user enable --now gripd.service
 ```
+
+## Credits & Acknowledgments
+
+Built by **dataL0ss**. Grip stands on the shoulders of these open-source projects:
+
+- **[Omarchy](https://omarchy.org)**, **[Hyprland](https://hyprland.org)**, and **[Quickshell](https://quickshell.outfoxxed.me)** — desktop shell, compositor, and bar plugin platform
+- **[Qt 6](https://www.qt.io)** — Qt Quick / QML desktop interface
+- **[hidapi](https://github.com/libusb/hidapi)**, **[sdbus-c++](https://github.com/Kistler-Group/sdbus-cpp)**, **[nlohmann/json](https://github.com/nlohmann/json)**, and **[GoogleTest](https://github.com/google/googletest)** — C++20 HID, D-Bus, JSON, and test libraries
+- **[Nefarius ViGEmClient](https://github.com/nefarius/ViGEmClient)** — virtual Xbox 360 gamepad interface for the Windows 11 port
+
+## License & Disclaimer
+
+Released under the [MIT License](LICENSE).
+
+Grip is an independent, unofficial open-source project and is not affiliated with or endorsed by Corsair Memory, Inc., SCUF Gaming, or Microsoft Corporation. "SCUF", "Envision", "Corsair", "Slipstream", and "iCUE" are trademarks of Corsair Memory, Inc.; "Xbox" is a trademark of Microsoft Corporation. All product names are used strictly to identify hardware compatibility.
