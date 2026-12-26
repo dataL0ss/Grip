@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Grip
+Comment=SCUF Envision Pro V2 (Hall Effect) controller configurator and live tester
+Exec=grip-app
+Icon=input-gaming
+Terminal=false
+Categories=Settings;HardwareSettings;
+Keywords=scuf;envision;controller;gamepad;slipstream;hall effect;
+StartupWMClass=org.omarchy.Grip

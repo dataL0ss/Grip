@@ -1,0 +1,13 @@
+[Unit]
+Description=Grip — SCUF Envision Pro V2 Native Daemon
+After=graphical-session.target pipewire.service
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/gripd
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target

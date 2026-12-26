@@ -1,0 +1,350 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+VM_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/grip/fw-vm"
+CAPTURE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/grip/captures"
+DISK_PATH="$VM_DIR/win11.qcow2"
+VARS_PATH="$VM_DIR/OVMF_VARS.fd"
+TPM_DIR="$VM_DIR/tpm"
+
+find_ovmf_code() {
+    for p in \
+        /usr/share/edk2/x64/OVMF_CODE.secboot.4m.fd \
+        /usr/share/edk2/x64/OVMF_CODE.4m.fd \
+        /usr/share/edk2-ovmf/x64/OVMF_CODE.4m.fd \
+        /usr/share/ovmf/x64/OVMF_CODE.4m.fd; do
+        if [[ -f "$p" ]]; then
+            echo "$p"
+            return 0
+        fi
+    done
+    return 1
+}
+
+find_ovmf_vars_template() {
+    for p in \
+        /usr/share/edk2/x64/OVMF_VARS.4m.fd \
+        /usr/share/edk2-ovmf/x64/OVMF_VARS.4m.fd \
+        /usr/share/ovmf/x64/OVMF_VARS.4m.fd; do
+        if [[ -f "$p" ]]; then
+            echo "$p"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# Enumerate plugged-in SCUF Envision V2 (1b1c:3a05/3a06/3a08/3a09) USB devices as: bus|port|pid|product|devnode
+# Pass 1 as $1 (--all-corsair) to include all 1b1c:* Corsair devices (e.g. bootloader recovery).
+list_scuf_usb_ports() {
+    local all_corsair="${1:-0}"
+    local d bus port vid pid prod devnum devnode
+    for d in /sys/bus/usb/devices/*; do
+        [[ -f "$d/idVendor" && -f "$d/busnum" && -f "$d/devpath" ]] || continue
+        vid="$(cat "$d/idVendor" 2>/dev/null || true)"
+        [[ "${vid,,}" == "1b1c" ]] || continue
+        pid="$(cat "$d/idProduct" 2>/dev/null || true)"
+        if [[ "$all_corsair" -ne 1 ]]; then
+            case "${pid,,}" in
+                3a05|3a06|3a08|3a09) ;;
+                *) continue ;;
+            esac
+        fi
+        bus="$(cat "$d/busnum" 2>/dev/null || true)"
+        port="$(cat "$d/devpath" 2>/dev/null || true)"
+        prod="$(cat "$d/product" 2>/dev/null || echo "SCUF Envision V2")"
+        devnum="$(cat "$d/devnum" 2>/dev/null || true)"
+        devnode="$(printf '/dev/bus/usb/%03d/%03d' "$bus" "$devnum")"
+        printf '%s|%s|%s|%s|%s\n' "$bus" "$port" "$pid" "$prod" "$devnode"
+    done
+}
+
+cmd_ports() {
+    local all_corsair=0
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --all-corsair) all_corsair=1; shift ;;
+            *) echo "Unknown ports option: $1" >&2; exit 1 ;;
+        esac
+    done
+    if [[ "$all_corsair" -eq 1 ]]; then
+        echo "Detected Corsair/SCUF (1b1c:*) physical USB ports:"
+    else
+        echo "Detected SCUF Envision V2 (1b1c:3a05/3a06/3a08/3a09) physical USB ports:"
+    fi
+    local found=0
+    while IFS='|' read -r bus port pid prod devnode; do
+        [[ -n "$bus" ]] || continue
+        found=1
+        local rw="NO (check 70-grip.rules)"
+        [[ -r "$devnode" && -w "$devnode" ]] && rw="YES (rootless)"
+        printf "  bus=%-2s port=%-6s  1b1c:%s  %-44s  node=%s  rw=%s\n" \
+            "$bus" "$port" "$pid" "$prod" "$devnode" "$rw"
+    done < <(list_scuf_usb_ports "$all_corsair")
+    if [[ "$found" -eq 0 ]]; then
+        echo "  (none plugged in — plug in the Slipstream dongle and/or USB-C controller)"
+    fi
+}
+
+cmd_status() {
+    echo "Grip Firmware VM Status"
+    echo "  VM dir:      $VM_DIR"
+    if [[ -f "$DISK_PATH" ]]; then
+        echo "  Disk:        $DISK_PATH ($(du -h "$DISK_PATH" | cut -f1) used)"
+    else
+        echo "  Disk:        not initialized (run: grip-fw-vm init)"
+    fi
+    echo "  OVMF code:   $(find_ovmf_code 2>/dev/null || echo 'MISSING (install edk2-ovmf)')"
+    echo "  KVM:         $([[ -r /dev/kvm && -w /dev/kvm ]] && echo 'ready' || echo 'unavailable')"
+    echo "  QEMU:        $(command -v qemu-system-x86_64 || echo 'MISSING (install qemu-desktop)')"
+    echo "  swtpm:       $(command -v swtpm || echo 'MISSING (install swtpm)')"
+    if [[ -d "$CAPTURE_DIR" ]]; then
+        local count
+        count="$(find "$CAPTURE_DIR" -maxdepth 1 -name '*.pcap' 2>/dev/null | wc -l)"
+        echo "  Captures:    $count pcap(s) in $CAPTURE_DIR"
+    fi
+    echo ""
+    cmd_ports
+}
+
+cmd_init() {
+    local size="48G"
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --size) size="$2"; shift 2 ;;
+            *) echo "Unknown init option: $1" >&2; exit 1 ;;
+        esac
+    done
+
+    command -v qemu-img >/dev/null || { echo "qemu-img not found (install qemu-desktop)" >&2; exit 1; }
+    local vars_tpl
+    vars_tpl="$(find_ovmf_vars_template)" || { echo "OVMF_VARS template not found (install edk2-ovmf)" >&2; exit 1; }
+
+    mkdir -p "$VM_DIR" "$TPM_DIR" "$CAPTURE_DIR"
+    if [[ ! -f "$DISK_PATH" ]]; then
+        qemu-img create -f qcow2 "$DISK_PATH" "$size"
+    else
+        echo "Disk already exists: $DISK_PATH"
+    fi
+    if [[ ! -f "$VARS_PATH" ]]; then
+        cp "$vars_tpl" "$VARS_PATH"
+        chmod 644 "$VARS_PATH"
+    fi
+    echo "Initialized Grip Firmware VM at $VM_DIR (disk=$size thin-provisioned)."
+    echo "Next: download an official Windows 11 x64 ISO and run:"
+    echo "  grip-fw-vm run --iso ~/Downloads/Win11_English_x64.iso"
+}
+
+cmd_run() {
+    local iso=""
+    local capture=0
+    local dry_run=0
+    local all_corsair=0
+    local ram="6G"
+    local cpus="4"
+
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --iso) iso="$2"; shift 2 ;;
+            --capture) capture=1; shift ;;
+            --dry-run) dry_run=1; shift ;;
+            --all-corsair) all_corsair=1; shift ;;
+            --ram) ram="$2"; shift 2 ;;
+            --cpus) cpus="$2"; shift 2 ;;
+            *) echo "Unknown run option: $1" >&2; exit 1 ;;
+        esac
+    done
+
+    [[ -f "$DISK_PATH" ]] || { echo "VM not initialized. Run: grip-fw-vm init" >&2; exit 1; }
+    local ovmf_code
+    ovmf_code="$(find_ovmf_code)" || { echo "OVMF_CODE not found (install edk2-ovmf)" >&2; exit 1; }
+    [[ -f "$VARS_PATH" ]] || {
+        cp "$(find_ovmf_vars_template)" "$VARS_PATH"
+        chmod 644 "$VARS_PATH"
+    }
+
+    local -a usb_args=()
+    local -A seen_buses=()
+    local -a matched_lines=()
+    while IFS='|' read -r bus port pid prod devnode; do
+        [[ -n "$bus" ]] || continue
+        matched_lines+=("bus=$bus port=$port (1b1c:$pid — $prod)")
+        usb_args+=( -device "usb-host,bus=xhci.0,hostbus=$bus,hostport=$port" )
+        seen_buses["$bus"]=1
+    done < <(list_scuf_usb_ports "$all_corsair")
+
+    if [[ "${#matched_lines[@]}" -eq 0 ]]; then
+        echo "Warning: no SCUF Envision V2 (1b1c:3a05/3a06/3a08/3a09) USB devices currently plugged in."
+        echo "Tip: plug in BOTH the Slipstream dongle and wired USB-C controller (switched to USB mode) before running."
+        echo "     If a device is already stuck in bootloader mode, pass --all-corsair."
+    else
+        echo "Passing physical USB ports into Windows VM (survives bootloader & 3a08<->3a09 PID changes):"
+        for l in "${matched_lines[@]}"; do
+            echo "  -> $l"
+        done
+    fi
+
+    local tpm_sock="${XDG_RUNTIME_DIR:-/tmp}/grip-fw-vm-swtpm.sock"
+    TPM_SOCK="$tpm_sock"
+    WAS_RUNNING=0
+    SWTPM_PID=""
+    CAP_FIFO=""
+    CAP_FD=""
+    CAP_SUPERVISOR_PID=""
+
+    local -a qemu_cmd=(
+        qemu-system-x86_64
+        -name "Grip-Firmware-VM"
+        -enable-kvm
+        -machine "q35,accel=kvm,smm=on"
+        -cpu "host,hv_relaxed,hv_spinlocks=0x1fff,hv_vapic,hv_time"
+        -smp "$cpus"
+        -m "$ram"
+        -global "driver=cfi.pflash01,property=secure,value=on"
+        -drive "if=pflash,format=raw,readonly=on,file=$ovmf_code"
+        -drive "if=pflash,format=raw,file=$VARS_PATH"
+        -chardev "socket,id=chrtpm,path=$tpm_sock"
+        -tpmdev "emulator,id=tpm0,chardev=chrtpm"
+        -device "tpm-tis,tpmdev=tpm0"
+        -device "ahci,id=ahci"
+        -drive "id=disk0,file=$DISK_PATH,format=qcow2,if=none,discard=unmap,cache=writeback"
+        -device "ide-hd,drive=disk0,bus=ahci.0"
+        -netdev "user,id=net0"
+        -device "e1000e,netdev=net0"
+        -device "qemu-xhci,id=xhci,p2=8,p3=8"
+        -device "usb-tablet,bus=xhci.0"
+        -vga virtio
+        -display "gtk,gl=off,grab-on-hover=off"
+        -rtc "base=localtime,clock=host"
+    )
+
+    if [[ -n "$iso" ]]; then
+        [[ -f "$iso" ]] || { echo "ISO not found: $iso" >&2; exit 1; }
+        qemu_cmd+=(
+            -drive "id=cdrom0,file=$iso,media=cdrom,readonly=on,if=none"
+            -device "ide-cd,drive=cdrom0,bus=ahci.1,bootindex=1"
+        )
+    fi
+
+    qemu_cmd+=( "${usb_args[@]}" )
+
+    if [[ "$dry_run" -eq 1 ]]; then
+        echo ""
+        echo "Dry-run QEMU command:"
+        printf '  %q' "${qemu_cmd[@]}"
+        echo ""
+        return 0
+    fi
+
+    if systemctl --user is-active --quiet gripd.service 2>/dev/null; then
+        WAS_RUNNING=1
+    fi
+
+    cleanup() {
+        if [[ -n "${CAP_FD:-}" ]]; then
+            echo stop >&"$CAP_FD" 2>/dev/null || true
+            exec {CAP_FD}>&- 2>/dev/null || true
+            CAP_FD=""
+        fi
+        if [[ -n "${CAP_SUPERVISOR_PID:-}" ]]; then
+            wait "$CAP_SUPERVISOR_PID" 2>/dev/null || true
+            CAP_SUPERVISOR_PID=""
+        fi
+        if [[ -n "${CAP_FIFO:-}" ]]; then
+            rm -f "$CAP_FIFO"
+            CAP_FIFO=""
+        fi
+        if [[ -z "${SWTPM_PID:-}" && -s "$VM_DIR/swtpm.pid" ]]; then
+            SWTPM_PID="$(cat "$VM_DIR/swtpm.pid" 2>/dev/null || true)"
+        fi
+        if [[ -n "${SWTPM_PID:-}" ]]; then
+            kill "$SWTPM_PID" 2>/dev/null || true
+        fi
+        rm -f "${TPM_SOCK:-}" "$VM_DIR/swtpm.pid"
+        if [[ "${WAS_RUNNING:-0}" -eq 1 ]]; then
+            echo "Resuming gripd.service on Omarchy..."
+            systemctl --user start gripd.service || true
+        fi
+    }
+    trap cleanup EXIT
+
+    if [[ "$WAS_RUNNING" -eq 1 ]]; then
+        echo "Pausing gripd.service so the Windows VM has exclusive USB ownership..."
+        systemctl --user stop gripd.service
+        sleep 0.5
+    fi
+
+    if [[ "$capture" -eq 1 && "${#seen_buses[@]}" -gt 0 ]]; then
+        mkdir -p "$CAPTURE_DIR" "$VM_DIR"
+        local ts
+        ts="$(date +%Y%m%d-%H%M%S)"
+        sudo modprobe usbmon
+        local -a cap_specs=()
+        for bus in "${!seen_buses[@]}"; do
+            local pcap="$CAPTURE_DIR/scuf-bus${bus}-${ts}.pcap"
+            echo "Recording usbmon$bus -> $pcap"
+            cap_specs+=("${bus}:${pcap}")
+        done
+        CAP_FIFO="$VM_DIR/cap.fifo"
+        rm -f "$CAP_FIFO"
+        mkfifo -m 600 "$CAP_FIFO"
+        exec {CAP_FD}<>"$CAP_FIFO"
+        sudo bash -c '
+            fifo="$1"; shift
+            pids=()
+            for spec in "$@"; do
+                bus="${spec%%:*}"
+                pcap="${spec#*:}"
+                tcpdump -Z "${SUDO_USER:-root}" -i "usbmon${bus}" -w "$pcap" >/dev/null 2>&1 &
+                pids+=("$!")
+            done
+            read -r _ < "$fifo" || true
+            for p in "${pids[@]}"; do
+                kill -INT "$p" 2>/dev/null || true
+            done
+            wait 2>/dev/null || true
+        ' _ "$CAP_FIFO" "${cap_specs[@]}" &
+        CAP_SUPERVISOR_PID="$!"
+    fi
+
+    mkdir -p "$TPM_DIR"
+    rm -f "$TPM_SOCK" "$VM_DIR/swtpm.pid"
+    swtpm socket --tpm2 --tpmstate "dir=$TPM_DIR" --ctrl "type=unixio,path=$TPM_SOCK" --daemon --pid "file=$VM_DIR/swtpm.pid"
+    local _wait_i
+    for _wait_i in $(seq 1 30); do
+        if [[ -S "$TPM_SOCK" && -s "$VM_DIR/swtpm.pid" ]]; then
+            break
+        fi
+        sleep 0.1
+    done
+    if [[ ! -S "$TPM_SOCK" || ! -s "$VM_DIR/swtpm.pid" ]]; then
+        echo "Error: swtpm failed to create $TPM_SOCK" >&2
+        exit 1
+    fi
+    SWTPM_PID="$(cat "$VM_DIR/swtpm.pid" 2>/dev/null || true)"
+
+    echo "Launching Grip Firmware VM (close window or shut down Windows to return to Omarchy)..."
+    "${qemu_cmd[@]}"
+}
+
+usage() {
+    cat <<EOF
+Grip Firmware VM (zero-brick-risk on-demand Windows KVM + physical USB port passthrough)
+
+Usage:
+  grip-fw-vm status                                Show VM, KVM, and USB port status
+  grip-fw-vm ports [--all-corsair]                 List detected SCUF V2 physical USB ports
+  grip-fw-vm init [--size 48G]                     Create thin-provisioned VM disk & UEFI vars
+  grip-fw-vm run [--iso Win11.iso] [--capture] [--dry-run] [--all-corsair]
+                                                       Pause gripd, launch VM with USB passthrough,
+                                                       and automatically resume gripd on exit
+EOF
+}
+
+case "${1:-}" in
+    status) shift; cmd_status "$@" ;;
+    ports) shift; cmd_ports "$@" ;;
+    init) shift; cmd_init "$@" ;;
+    run) shift; cmd_run "$@" ;;
+    *) usage ;;
+esac

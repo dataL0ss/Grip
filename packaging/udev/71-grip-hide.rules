@@ -1,0 +1,5 @@
+# Hide broken native hid-generic joystick nodes for SCUF Envision Pro V2
+# Games, Steam, Proton, and SDL see only gripd's clean virtual Xbox 360 controller.
+SUBSYSTEM=="input", ATTRS{idVendor}=="1b1c", ATTRS{idProduct}=="3a05", ENV{ID_INPUT_JOYSTICK}=="1", GROUP="root", MODE="0000", TAG-="uaccess", ENV{ID_INPUT_JOYSTICK}="", ENV{ID_INPUT}=""
+SUBSYSTEM=="input", ATTRS{idVendor}=="1b1c", ATTRS{idProduct}=="3a08", ENV{ID_INPUT_JOYSTICK}=="1", GROUP="root", MODE="0000", TAG-="uaccess", ENV{ID_INPUT_JOYSTICK}="", ENV{ID_INPUT}=""
+SUBSYSTEM=="input", ATTRS{idVendor}=="1b1c", ATTRS{idProduct}=="3a09", ENV{ID_INPUT_JOYSTICK}=="1", GROUP="root", MODE="0000", TAG-="uaccess", ENV{ID_INPUT_JOYSTICK}="", ENV{ID_INPUT}=""

@@ -1,0 +1,13 @@
+# Grip — rootless access + disable USB autosuspend for SCUF Envision Pro V2 & Slipstream V2 Receiver
+# Wired USB-C controller
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1b1c", ATTRS{idProduct}=="3a05", GROUP="input", TAG+="uaccess", MODE="0660"
+ACTION=="add", SUBSYSTEM=="usb", ATTR{idVendor}=="1b1c", ATTR{idProduct}=="3a05", TEST=="power/control", ATTR{power/control}="on"
+# Slipstream Wireless USB Receiver V2 (active & idle)
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1b1c", ATTRS{idProduct}=="3a08", GROUP="input", TAG+="uaccess", MODE="0660"
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1b1c", ATTRS{idProduct}=="3a09", GROUP="input", TAG+="uaccess", MODE="0660"
+ACTION=="add", SUBSYSTEM=="usb", ATTR{idVendor}=="1b1c", ATTR{idProduct}=="3a08", TEST=="power/control", ATTR{power/control}="on"
+ACTION=="add", SUBSYSTEM=="usb", ATTR{idVendor}=="1b1c", ATTR{idProduct}=="3a09", TEST=="power/control", ATTR{power/control}="on"
+# Rootless USB device-node access for all 1b1c:* devices (including bootloader PIDs during VM firmware updates)
+SUBSYSTEM=="usb", ATTR{idVendor}=="1b1c", GROUP="input", TAG+="uaccess", MODE="0660"
+# Allow logged-in session user to create virtual uinput gamepad & keyboard
+KERNEL=="uinput", SUBSYSTEM=="misc", GROUP="input", TAG+="uaccess", MODE="0660", OPTIONS+="static_node=uinput"
